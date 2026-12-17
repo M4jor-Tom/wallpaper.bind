@@ -38,7 +38,8 @@ pub(crate) fn mix(a: &Color, b: &Color, f: f64) -> String {
         result.push_str(&format!("{:02x}", channel(x, y)));
     }
     if a.0.trim().len() == 9 || b.0.trim().len() == 9 {
-        result.push_str(&format!("{:02x}", channel(a_alpha * 255., b_alpha * 255.)));
+        let alpha = ((a_alpha + (b_alpha - a_alpha) * f) * 255.).round_ties_even() as u8;
+        result.push_str(&format!("{alpha:02x}"));
     }
     result
 }

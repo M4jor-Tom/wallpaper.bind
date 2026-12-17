@@ -309,6 +309,7 @@ mod tests {
             ("#ff0000", "#00ff00", "#808000"),
             ("#000000", "#050505", "#020202"),
             ("#00000000", "#ffffff", "#80808080"),
+            ("#00000001", "#00000022", "#00000011"),
         ] {
             let c: Cable = serde_json::from_value(serde_json::json!({"source":"battery","map":{"kind":"color_ramp","stops":[{"at":0,"value":a},{"at":1,"value":b}]}})).unwrap();
             let s = Samples {
