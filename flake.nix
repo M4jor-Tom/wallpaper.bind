@@ -10,7 +10,7 @@
     in
     {
       checks = forAll (p: {
-        bindings = p.rustPlatform.buildRustPackage {
+        bindings = assert builtins.attrNames (builtins.fromTOML (builtins.readFile ./Cargo.toml)).dependencies == [ "serde" "serde_json" ]; p.rustPlatform.buildRustPackage {
           pname = "wallpaper-bind";
           inherit ((builtins.fromTOML (builtins.readFile ./Cargo.toml)).package) version;
           src = p.lib.fileset.toSource {

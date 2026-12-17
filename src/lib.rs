@@ -1,4 +1,8 @@
+pub mod color;
+mod mapping;
 mod signals;
+pub use color::Color;
+pub use mapping::{Cable, Mapping, Output, Stop};
 use serde::{Deserialize, Serialize};
 pub use signals::{Descriptions, Sampler};
 
