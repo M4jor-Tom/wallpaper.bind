@@ -148,8 +148,17 @@ impl Cable {
         if !self.overrides.is_empty() && self.source != Source::Battery {
             return Err("state overrides require a battery source".into());
         }
+        let threshold_kind = match &self.map {
+            Mapping::Threshold { stops } => {
+                Some(mem::discriminant(&self.map.literal(&stops[0].value)?))
+            }
+            _ => None,
+        };
         for value in self.overrides.values() {
-            self.map.literal(value)?;
+            let output = self.map.literal(value)?;
+            if threshold_kind.is_some_and(|kind| kind != mem::discriminant(&output)) {
+                return Err("threshold overrides must match the stop value type".into());
+            }
         }
         Ok(bounds)
     }
@@ -264,6 +273,34 @@ mod tests {
         };
         stops[1].at = 0.;
         assert!(c.resolve(&Samples::default()).is_err());
+    }
+
+    #[test]
+    fn threshold_overrides_match_the_stop_output_type() {
+        use serde_json::json;
+        let mut cable: Cable = serde_json::from_value(json!({
+            "source": "battery",
+            "map": {"kind": "threshold", "stops": [
+                {"at": 0, "value": "ON_BATTERY"},
+                {"at": 1, "value": "PLUGGED"}
+            ]},
+            "overrides": {"NO_BATTERY": true}
+        }))
+        .unwrap();
+        assert!(cable.validate().is_err());
+        assert!(
+            cable
+                .resolve(&Samples {
+                    battery_state: Some(BatteryState::NoBattery),
+                    ..Samples::default()
+                })
+                .is_err()
+        );
+
+        cable
+            .overrides
+            .insert(BatteryState::NoBattery, json!("ABSENT"));
+        assert!(cable.validate().is_ok());
     }
 
     #[test]
