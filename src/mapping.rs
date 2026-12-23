@@ -41,6 +41,24 @@ pub enum Output {
 }
 
 impl Mapping {
+    pub fn validate_input(&self, bounds: [f64; 2]) -> Result<(), String> {
+        if !(bounds[0].is_finite() && bounds[1].is_finite() && bounds[0] < bounds[1]) {
+            return Err("bounds must be finite and increasing".into());
+        }
+        self.validate()
+    }
+
+    pub fn resolve_input(
+        &self,
+        x: Option<f64>,
+        bounds: [f64; 2],
+    ) -> Result<Option<Output>, String> {
+        self.validate_input(bounds)?;
+        x.filter(|n| n.is_finite())
+            .map(|n| self.apply(n, bounds))
+            .transpose()
+    }
+
     fn literal(&self, value: &Value) -> Result<Output, String> {
         let output = match self {
             Self::Range { .. } => Output::Number(finite_number(value)?),
@@ -141,10 +159,7 @@ impl Cable {
                 [0., 100.]
             }
         };
-        if !(bounds[0].is_finite() && bounds[1].is_finite() && bounds[0] < bounds[1]) {
-            return Err("bounds must be finite and increasing".into());
-        }
-        self.map.validate()?;
+        self.map.validate_input(bounds)?;
         if !self.overrides.is_empty() && self.source != Source::Battery {
             return Err("state overrides require a battery source".into());
         }
@@ -225,6 +240,21 @@ fn positions<T>(stops: &[Stop<T>]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_input() {
+        let m = Mapping::Range { out: [1., 0.] };
+        let input = |x| m.resolve_input(x, [0., 4.]).unwrap();
+        assert_eq!(input(None), None);
+        assert_eq!(input(Some(f64::NAN)), None);
+        let Some(Output::Number(n)) = input(Some(3.)) else {
+            panic!()
+        };
+        assert_eq!(n.as_f64(), Some(0.25));
+        assert!(m.resolve_input(None, [1., 1.]).is_err());
+        let bad = Mapping::Threshold { stops: vec![] };
+        assert!(bad.resolve_input(None, [0., 1.]).is_err());
+    }
 
     #[test]
     fn daylight_keeps_zero_distinct_from_absence() {
