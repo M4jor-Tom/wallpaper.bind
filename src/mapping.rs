@@ -227,6 +227,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn daylight_keeps_zero_distinct_from_absence() {
+        let c: Cable =
+            serde_json::from_str(r#"{"source":"daylight","map":{"kind":"range","out":[0,1]}}"#)
+                .unwrap();
+        for (daylight, want) in [
+            (None, None),
+            (Some(0.), Some(0.)),
+            (Some(50.), Some(0.5)),
+            (Some(100.), Some(1.)),
+        ] {
+            let s = Samples {
+                daylight,
+                ..Samples::default()
+            };
+            assert_eq!(
+                c.resolve(&s).unwrap(),
+                want.map(|n| Output::Number(serde_json::Number::from_f64(n).unwrap()))
+            );
+        }
+    }
+
+    #[test]
     fn precision_absence_and_override_are_distinct() {
         use serde_json::json;
         let mut c: Cable =

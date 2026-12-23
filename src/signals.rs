@@ -1,7 +1,10 @@
 //! Read-only Linux signal collection. Keep one sampler per polling loop: CPU
 //! and network observations are intervals, not values from a single snapshot.
 
-use crate::{BatteryState, Samples};
+use crate::{
+    BatteryState, Samples,
+    daylight::{self, Location},
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -26,11 +29,14 @@ pub struct Sampler {
     cpu: Option<[u64; 8]>,
     network: Option<Counters>,
     pub descriptions: Descriptions,
+    location: Option<Location>,
 }
 
 impl Default for Sampler {
     fn default() -> Self {
-        Self::rooted(Path::new("/"))
+        let mut sampler = Self::rooted(Path::new("/"));
+        sampler.location = daylight::config_location();
+        sampler
     }
 }
 
@@ -41,15 +47,21 @@ impl Sampler {
             cpu: None,
             network: None,
             descriptions: Descriptions::default(),
+            location: None,
         }
     }
 
     pub fn sample(&mut self) -> Samples {
-        if cfg!(target_os = "linux") {
+        let mut samples = if cfg!(target_os = "linux") {
             self.sample_at(Instant::now())
         } else {
             Samples::default()
-        }
+        };
+        samples.daylight = self
+            .location
+            .as_ref()
+            .and_then(|loc| loc.at(std::time::SystemTime::now()));
+        samples
     }
 
     fn sample_at(&mut self, now: Instant) -> Samples {
@@ -342,21 +354,21 @@ fn temperature(class: &Path) -> Option<(String, f64)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::time::Duration;
 
-    struct Fixture(PathBuf);
+    pub(crate) struct Fixture(pub(crate) PathBuf);
 
     impl Fixture {
-        fn new(name: &str) -> Self {
+        pub(crate) fn new(name: &str) -> Self {
             let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join(format!("target/signals-{}-{name}", std::process::id()));
             fs::create_dir_all(root.parent().unwrap()).unwrap();
             fs::create_dir(&root).unwrap();
             Self(root)
         }
-        fn put(&self, path: &str, value: &str) {
+        pub(crate) fn put(&self, path: &str, value: &str) {
             let path = self.0.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, value).unwrap();
@@ -378,6 +390,17 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn daylight_is_private_to_the_sampler_location() {
+        let f = Fixture::new("daylight");
+        f.put("location.json", r#"{"latitude":0,"longitude":0}"#);
+        let mut sampler = Sampler::rooted(&f.0);
+        sampler.location = Location::load(&f.0.join("location.json"));
+        assert!(sampler.sample().daylight.is_some());
+        sampler.location = None;
+        assert_eq!(sampler.sample().daylight, None);
     }
 
     #[test]

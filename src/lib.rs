@@ -1,4 +1,5 @@
 pub mod color;
+mod daylight;
 mod mapping;
 mod signals;
 pub use color::Color;
@@ -16,6 +17,7 @@ pub enum Source {
     Upload,
     Download,
     Temperature,
+    Daylight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -36,6 +38,7 @@ pub struct Samples {
     pub upload: Option<f64>,
     pub download: Option<f64>,
     pub temperature: Option<f64>,
+    pub daylight: Option<f64>,
 }
 
 impl Samples {
@@ -49,6 +52,7 @@ impl Samples {
             Source::Upload => self.upload,
             Source::Download => self.download,
             Source::Temperature => self.temperature,
+            Source::Daylight => self.daylight,
         }
         .filter(|x| x.is_finite())
     }
