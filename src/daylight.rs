@@ -36,7 +36,7 @@ impl Location {
         }
         let mut bytes = Vec::new();
         file.take(LOCATION_LIMIT + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 > LOCATION_LIMIT {
+        if bytes.len() as u64 > LOCATION_LIMIT || bytes.trim_ascii_start().first() != Some(&b'{') {
             return None;
         }
         let coordinates: Coordinates = serde_json::from_slice(&bytes).ok()?;
@@ -104,6 +104,7 @@ mod tests {
             (r#"{"latitude":91,"longitude":0}"#, false),
             (r#"{"latitude":0,"longitude":-181}"#, false),
             (r#"{"latitude":1,"latitude":2,"longitude":3}"#, false),
+            (r#"[0,0]"#, false),
             (r#"{"latitude":90,"longitude":-180}"#, true),
             (r#"{"latitude":-90,"longitude":180}"#, true),
         ] {
