@@ -1,5 +1,7 @@
 use serde::Deserialize;
-use std::{path::Path, time::SystemTime};
+use std::{fs::OpenOptions, io::Read, path::Path, time::SystemTime};
+
+const LOCATION_LIMIT: u64 = 4096;
 
 #[derive(Deserialize)]
 struct Coordinates {
@@ -14,7 +16,30 @@ pub(crate) struct Location {
 
 impl Location {
     pub(crate) fn load(path: &Path) -> Option<Self> {
-        let coordinates: Coordinates = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Linux O_NOFOLLOW and O_NONBLOCK prevent links and FIFO startup hangs.
+            options.custom_flags(0x20000 | 0x800);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Darwin O_NOFOLLOW and O_NONBLOCK; keep Linux-only values off macOS.
+            options.custom_flags(0x100 | 0x4);
+        }
+        let file = options.open(path).ok()?;
+        if !file.metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        file.take(LOCATION_LIMIT + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > LOCATION_LIMIT {
+            return None;
+        }
+        let coordinates: Coordinates = serde_json::from_slice(&bytes).ok()?;
         (coordinates.latitude.is_finite()
             && (-90. ..=90.).contains(&coordinates.latitude)
             && coordinates.longitude.is_finite()
@@ -89,6 +114,44 @@ mod tests {
                 "{contents}"
             );
         }
+    }
+
+    #[test]
+    fn location_load_rejects_links_special_files_and_oversize() {
+        let f = crate::signals::tests::Fixture::new("location-file-types");
+        let regular = f.0.join("location.json");
+        let linked = f.0.join("linked.json");
+        f.put("location.json", r#"{"latitude":1,"longitude":2}"#);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&regular, &linked).unwrap();
+            assert!(Location::load(&linked).is_none());
+            let fifo = f.0.join("fifo");
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&fifo)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let path = fifo.clone();
+            let (done, result) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = done.send(Location::load(&path).is_none());
+            });
+            assert!(
+                result
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap()
+            );
+        }
+        let json = r#"{"latitude":1,"longitude":2}"#;
+        let exact = format!("{json}{}", " ".repeat(4096 - json.len()));
+        assert_eq!(exact.len(), 4096);
+        f.put("location.json", &exact);
+        assert!(Location::load(&regular).is_some());
+        f.put("location.json", &format!("{exact} "));
+        assert!(Location::load(&regular).is_none());
     }
 
     #[test]
