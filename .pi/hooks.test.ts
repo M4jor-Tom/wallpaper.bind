@@ -2,7 +2,7 @@
 // failed end-of-turn check into one continuation per run.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
@@ -77,13 +77,19 @@ test("the formatter it names works from any directory", async (t) => {
 	assert.equal(readFileSync(file, "utf-8"), "fn f() {}\n");
 });
 
-test("a file of another kind or outside the repository never enters the dev shell", async (t) => {
+test("a file of another kind or outside the repository reaches neither Nix nor rustfmt", async (t) => {
 	const dir = scratch(t);
-	writeFileSync(join(dir, "nix"), "#!/bin/sh\nexit 97\n", { mode: 0o755 });
-	// A PATH without rustfmt is what the hook sees outside the dev shell.
-	const outside = (process.env.PATH ?? "").split(delimiter).filter((d) => !existsSync(join(d, "rustfmt")));
-	const env = { ...process.env, PATH: [dir, ...outside].join(delimiter) };
+	const outside = mkdtempSync(join(tmpdir(), "hooks-"));
+	t.after(() => rmSync(outside, { recursive: true }));
+	for (const tool of ["nix", "rustfmt"]) writeFileSync(join(dir, tool), "#!/bin/sh\nexit 97\n", { mode: 0o755 });
+	const env = { ...process.env, PATH: dir + delimiter + process.env.PATH };
 	const emit = wired((command, args) => run(command, args, { env }));
-	await emit("tool_result", { toolName: "write", input: { path: join(dir, "notes.md") }, isError: false });
-	await emit("tool_result", { toolName: "write", input: { path: join(tmpdir(), "ugly.rs") }, isError: false });
+	const write = async (path: string) => {
+		writeFileSync(path, "fn  f( ) {}\n");
+		await emit("tool_result", { toolName: "write", input: { path }, isError: false });
+	};
+	await write(join(dir, "notes.md"));
+	await write(join(outside, "ugly.rs"));
+	// The control: the same call on a Rust file of the repository does reach the stub.
+	await assert.rejects(write(join(dir, "ugly.rs")));
 });

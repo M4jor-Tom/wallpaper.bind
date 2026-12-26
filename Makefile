@@ -21,23 +21,31 @@ verify: check test mutate build
 # Every tool comes from the flake's dev shell: `nix develop --command make verify`.
 # These rules only add prerequisites to the managed targets above; bootstrap.sh
 # reports them as redefinitions on a rerun, and they are not.
-.PHONY: lint hook-tests package
+.PHONY: lint hook-tests schema package
 check: lint
 test: hook-tests
-verify: package
+verify: schema package
 
-# The files Rust's own tools do not read.
+tracked = git ls-files -z --
+
+# The files Rust's own tools do not read. Claude Code only loads an AGENTS.md
+# through the CLAUDE.md symlink beside it.
 lint:
-	shellcheck -x .githooks/* .harnesses/hooks/*.sh .claude/hooks/format.sh scripts/*.sh
+	$(tracked) '*.sh' .githooks | xargs -0 shellcheck
 	actionlint
-	jq empty .claude/bootstrap.json
-	check-jsonschema --schemafile https://json.schemastore.org/claude-code-settings.json .claude/settings.json
+	$(tracked) '*.json' | xargs -0 jq empty
 	git ls-files -s | awk '$$1 == 120000 { print $$4 }' | xargs -r -n1 test -e # every tracked symlink resolves
-	typos AGENTS.md Makefile .claude .githooks .github .harnesses .pi scripts
+	git ls-files '*AGENTS.md' | while read -r f; do [ "$$(readlink "$${f%AGENTS.md}CLAUDE.md")" = AGENTS.md ] || { echo "$$f: no CLAUDE.md symlink"; exit 1; }; done
+	$(tracked) '*AGENTS.md' Makefile .claude .githooks .github .harnesses .pi scripts | xargs -0 typos
 
-# Each harness's wiring of the shared hooks.
+# The shared hooks, and each harness's wiring of them.
 hook-tests:
-	node --test .pi/hooks.test.ts .claude/hooks.test.ts
+	$(tracked) '*.test.ts' | xargs -0 node --test
+
+# Claude Code's settings against their published schema. It downloads that
+# schema, so it stays out of `check`, which has to pass offline.
+schema:
+	check-jsonschema --schemafile https://json.schemastore.org/claude-code-settings.json .claude/settings.json
 
 # What a consumer builds: the flake's own check.
 package:

@@ -6,7 +6,7 @@
 # catches that; check a snapshot of the index here if it ever starts to bite.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-# Outside the dev shell, the flake provides make and the tools it calls.
+# Every tool comes from this repository's dev shell, which names itself.
 shell=()
-command -v rustfmt >/dev/null || shell=(nix develop --no-update-lock-file --command)
+[[ ${HARNESS_DEV_SHELL-} == "$PWD" ]] || shell=(nix develop --no-update-lock-file --command)
 exec "${shell[@]}" make check

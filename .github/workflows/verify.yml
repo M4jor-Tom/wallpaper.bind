@@ -16,4 +16,6 @@ jobs:
           # Mutation testing diffs the branch against origin/master.
           fetch-depth: 0
       - uses: cachix/install-nix-action@v32
+      # ponytail: no cache, so every run compiles from scratch. Add one when
+      # the run time starts to hurt.
       - run: nix develop --command make verify
