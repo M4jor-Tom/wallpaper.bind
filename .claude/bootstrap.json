@@ -1,0 +1,10 @@
+{
+  "base": "master",
+  "ci": "none",
+  "formatter": "rustfmt",
+  "reviewer": null,
+  "rules": [],
+  "stack": "rust",
+  "stop_hook": true,
+  "threshold": 80
+}

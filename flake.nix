@@ -23,7 +23,20 @@
       });
 
       devShells = forAll (p: {
-        default = p.mkShell { packages = [ p.cargo p.rustc p.clippy p.rustfmt ]; };
+        default = p.mkShell {
+          # cargo and its components, then what `make verify` and the hooks call.
+          packages = [
+            p.cargo p.rustc p.clippy p.rustfmt
+            p.gnumake p.cargo-mutants p.jq p.nodejs
+            p.shellcheck p.actionlint p.check-jsonschema p.typos
+          ];
+          # Don't point Git at a missing hook when entering from another repo.
+          shellHook = ''
+            if [ -x .githooks/pre-commit ]; then
+              git config core.hooksPath .githooks || true
+            fi
+          '';
+        };
       });
     };
 }

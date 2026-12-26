@@ -1,0 +1,19 @@
+name: verify
+
+# ponytail: push only, so a branch with an open pull request is not built
+# twice. Add `pull_request` when the first one arrives from a fork.
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Mutation testing diffs the branch against origin/master.
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@v32
+      - run: nix develop --command make verify
