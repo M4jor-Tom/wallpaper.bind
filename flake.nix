@@ -1,5 +1,5 @@
 {
-  description = "Independent system sampler for wallpaper bindings";
+  description = "System signal sampling and mapping evaluation for reactive wallpapers";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 

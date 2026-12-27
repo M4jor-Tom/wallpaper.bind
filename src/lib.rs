@@ -1,13 +1,13 @@
-pub mod color;
+mod color;
 mod daylight;
 mod mapping;
 mod signals;
 pub use color::Color;
 pub use mapping::{Cable, Mapping, Output, Stop};
-use serde::{Deserialize, Serialize};
-pub use signals::{Descriptions, Sampler};
+use serde::Deserialize;
+pub use signals::Sampler;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     Battery,
@@ -20,7 +20,7 @@ pub enum Source {
     Daylight,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum BatteryState {
     OnBattery,
@@ -42,7 +42,7 @@ pub struct Samples {
 }
 
 impl Samples {
-    pub fn reading(&self, source: Source) -> Option<f64> {
+    fn reading(&self, source: Source) -> Option<f64> {
         match source {
             Source::Battery if self.battery_state == Some(BatteryState::NoBattery) => None,
             Source::Battery => self.battery_charge,

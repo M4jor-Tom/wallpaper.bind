@@ -2,22 +2,21 @@ use crate::{
     BatteryState, Samples, Source,
     color::{Color, mix},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::BTreeMap, mem};
+use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cable {
     pub source: Source,
     pub map: Mapping,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<[f64; 2]>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub overrides: BTreeMap<BatteryState, Value>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mapping {
     Range { out: [f64; 2] },
@@ -25,7 +24,7 @@ pub enum Mapping {
     Threshold { stops: Vec<Stop<Value>> },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stop<T> {
     pub at: f64,
@@ -36,12 +35,10 @@ pub struct Stop<T> {
 pub enum Output {
     Number(serde_json::Number),
     Color(Color),
-    Flag(bool),
-    Choice(String),
 }
 
 impl Mapping {
-    pub fn validate_input(&self, bounds: [f64; 2]) -> Result<(), String> {
+    fn validate_input(&self, bounds: [f64; 2]) -> Result<(), String> {
         if !(bounds[0].is_finite() && bounds[1].is_finite() && bounds[0] < bounds[1]) {
             return Err("bounds must be finite and increasing".into());
         }
@@ -60,19 +57,14 @@ impl Mapping {
     }
 
     fn literal(&self, value: &Value) -> Result<Output, String> {
-        let output = match self {
-            Self::Range { .. } => Output::Number(finite_number(value)?),
+        match self {
+            Self::Range { .. } | Self::Threshold { .. } => Ok(Output::Number(
+                value.as_number().ok_or("expected number")?.clone(),
+            )),
             Self::ColorRamp { .. } => {
-                Output::Color(Color::new(value.as_str().ok_or("expected color")?)?)
+                Color::new(value.as_str().ok_or("expected color")?).map(Output::Color)
             }
-            Self::Threshold { .. } => match value {
-                Value::Number(_) => Output::Number(finite_number(value)?),
-                Value::Bool(v) => Output::Flag(*v),
-                Value::String(v) => Output::Choice(v.clone()),
-                _ => return Err("threshold value must be a number, boolean, or choice".into()),
-            },
-        };
-        Ok(output)
+        }
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -86,21 +78,15 @@ impl Mapping {
                 }
                 stops
                     .iter()
-                    .try_for_each(|s| self.literal(&Value::String(s.value.clone())).map(drop))
+                    .try_for_each(|s| Color::new(&s.value).map(drop))
             }
             Self::Threshold { stops } => {
                 positions(stops)?;
                 if stops[0].at != 0. {
                     return Err("thresholds must start at zero".into());
                 }
-                let mut kind = None;
                 for stop in stops {
-                    let value = self.literal(&stop.value)?;
-                    let current = mem::discriminant(&value);
-                    if kind.is_some_and(|previous| previous != current) {
-                        return Err("threshold values must have one type".into());
-                    }
-                    kind = Some(current);
+                    self.literal(&stop.value)?;
                 }
                 Ok(())
             }
@@ -120,29 +106,20 @@ impl Mapping {
                 let t = fraction(x, bounds);
                 let end = stops.partition_point(|s| s.at <= t);
                 if end == 0 {
-                    return self.literal(&Value::String(stops[0].value.clone()));
+                    return Color::new(&stops[0].value).map(Output::Color);
                 }
                 if end == stops.len() {
-                    return self.literal(&Value::String(stops[end - 1].value.clone()));
+                    return Color::new(&stops[end - 1].value).map(Output::Color);
                 }
                 let (a, b) = (&stops[end - 1], &stops[end]);
                 let f = fraction(t, [a.at, b.at]);
-                Ok(Output::Color(Color::new(&mix(
+                Ok(Output::Color(mix(
                     &Color::new(&a.value)?,
                     &Color::new(&b.value)?,
                     f,
-                ))?))
+                )))
             }
         }
-    }
-}
-
-fn finite_number(value: &Value) -> Result<serde_json::Number, String> {
-    let number = value.as_number().ok_or("expected number")?;
-    if number.as_f64().is_some_and(f64::is_finite) {
-        Ok(number.clone())
-    } else {
-        Err("number must be finite".into())
     }
 }
 
@@ -163,17 +140,8 @@ impl Cable {
         if !self.overrides.is_empty() && self.source != Source::Battery {
             return Err("state overrides require a battery source".into());
         }
-        let threshold_kind = match &self.map {
-            Mapping::Threshold { stops } => {
-                Some(mem::discriminant(&self.map.literal(&stops[0].value)?))
-            }
-            _ => None,
-        };
         for value in self.overrides.values() {
-            let output = self.map.literal(value)?;
-            if threshold_kind.is_some_and(|kind| kind != mem::discriminant(&output)) {
-                return Err("threshold overrides must match the stop value type".into());
-            }
+            self.map.literal(value)?;
         }
         Ok(bounds)
     }
@@ -184,10 +152,9 @@ impl Cable {
 
     pub fn resolve(&self, samples: &Samples) -> Result<Option<Output>, String> {
         let input = self.checked_bounds()?;
-        if self.source == Source::Battery
-            && let Some(value) = samples
-                .battery_state
-                .and_then(|state| self.overrides.get(&state))
+        if let Some(value) = samples
+            .battery_state
+            .and_then(|state| self.overrides.get(&state))
         {
             return self.map.literal(value).map(Some);
         }
@@ -198,7 +165,7 @@ impl Cable {
     }
 }
 
-// Keep these arithmetic helpers identical to the former editor implementation.
+// Finite endpoints can still overflow when subtracted.
 fn fraction(x: f64, [lo, hi]: [f64; 2]) -> f64 {
     let x = x.clamp(lo, hi);
     if (hi - lo).is_infinite() {
@@ -257,6 +224,40 @@ mod tests {
     }
 
     #[test]
+    fn bounds_depend_on_source_and_range_endpoints_must_be_finite() {
+        let mut cable: Cable =
+            serde_json::from_str(r#"{"source":"temperature","map":{"kind":"range","out":[1,9]}}"#)
+                .unwrap();
+        assert!(cable.validate().is_err());
+        cable.bounds = Some([10., 50.]);
+        let s = Samples {
+            temperature: Some(20.),
+            ..Samples::default()
+        };
+        assert_eq!(
+            cable.resolve(&s).unwrap(),
+            Some(Output::Number(serde_json::Number::from_f64(3.).unwrap()))
+        );
+        cable.source = Source::Ram;
+        assert!(cable.validate().is_err());
+        cable.bounds = Some([0., 100.]);
+        assert!(cable.validate().is_ok());
+        cable.map = Mapping::Range {
+            out: [1., f64::INFINITY],
+        };
+        assert!(cable.validate().is_err());
+    }
+
+    #[test]
+    fn map_range_avoids_overflow_in_intermediate_results() {
+        let max = f64::MAX;
+        // A wide input span, a wide output span, then an overflowing product.
+        assert_eq!(map_range(-max / 2., [-max, max], [2., 2.5]), 2.125);
+        assert!((map_range(3., [2., 6.], [-max, max]) / max + 0.5).abs() < 1e-15);
+        assert_eq!(map_range(5., [2., 6.], [1., max / 2.]), 0.375 * max);
+    }
+
+    #[test]
     fn daylight_keeps_zero_distinct_from_absence() {
         let c: Cable =
             serde_json::from_str(r#"{"source":"daylight","map":{"kind":"range","out":[0,1]}}"#)
@@ -301,11 +302,13 @@ mod tests {
             );
         }
         c.source = Source::Battery;
-        c.overrides.insert(BatteryState::NoBattery, json!(2));
         let s = Samples {
             battery_state: Some(BatteryState::NoBattery),
+            battery_charge: Some(50.),
             ..Samples::default()
         };
+        assert_eq!(c.resolve(&s).unwrap(), None);
+        c.overrides.insert(BatteryState::NoBattery, json!(2));
         assert_eq!(c.resolve(&s).unwrap(), Some(Output::Number(2.into())));
         c.overrides.insert(BatteryState::Plugged, json!({"bad":1}));
         assert!(c.resolve(&s).is_err());
@@ -314,12 +317,12 @@ mod tests {
     #[test]
     fn thresholds_switch_at_the_stop_and_validate_every_branch() {
         use serde_json::json;
-        let mut c: Cable = serde_json::from_value(json!({"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":"COLD"},{"at":0.5,"value":"HOT"}]}})).unwrap();
+        let mut c: Cable = serde_json::from_value(json!({"source":"cpu","map":{"kind":"threshold","stops":[{"at":0,"value":0},{"at":0.5,"value":1}]}})).unwrap();
         let s = Samples {
             cpu: Some(50.),
             ..Samples::default()
         };
-        assert_eq!(c.resolve(&s).unwrap(), Some(Output::Choice("HOT".into())));
+        assert_eq!(c.resolve(&s).unwrap(), Some(Output::Number(1.into())));
         let Mapping::Threshold { stops } = &mut c.map else {
             unreachable!()
         };
@@ -328,13 +331,13 @@ mod tests {
     }
 
     #[test]
-    fn threshold_overrides_match_the_stop_output_type() {
+    fn thresholds_require_numbers_in_stops_and_overrides() {
         use serde_json::json;
         let mut cable: Cable = serde_json::from_value(json!({
             "source": "battery",
             "map": {"kind": "threshold", "stops": [
-                {"at": 0, "value": "ON_BATTERY"},
-                {"at": 1, "value": "PLUGGED"}
+                {"at": 0, "value": 0},
+                {"at": 1, "value": 1}
             ]},
             "overrides": {"NO_BATTERY": true}
         }))
@@ -349,10 +352,40 @@ mod tests {
                 .is_err()
         );
 
-        cable
-            .overrides
-            .insert(BatteryState::NoBattery, json!("ABSENT"));
+        cable.overrides.insert(BatteryState::NoBattery, json!(2));
         assert!(cable.validate().is_ok());
+        for value in [json!(true), json!("choice")] {
+            let map = Mapping::Threshold {
+                stops: vec![Stop { at: 0., value }],
+            };
+            assert!(map.resolve_input(None, [0., 100.]).is_err());
+        }
+    }
+
+    #[test]
+    fn color_ramp_requires_two_stops_and_preserves_canonical_endpoints() {
+        let mut stops = vec![Stop {
+            at: 0.25,
+            value: "#FF0000".into(),
+        }];
+        assert!(
+            Mapping::ColorRamp {
+                stops: stops.clone()
+            }
+            .validate()
+            .is_err()
+        );
+        stops.push(Stop {
+            at: 0.75,
+            value: "#00FF00".into(),
+        });
+        let map = Mapping::ColorRamp { stops };
+        for (x, expected) in [(0., "#ff0000"), (50., "#808000"), (100., "#00ff00")] {
+            let Some(Output::Color(color)) = map.resolve_input(Some(x), [0., 100.]).unwrap() else {
+                panic!()
+            };
+            assert_eq!(color.as_str(), expected);
+        }
     }
 
     #[test]

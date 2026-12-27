@@ -1,14 +1,14 @@
 use serde::Deserialize;
-use std::{fs::OpenOptions, io::Read, path::Path, time::SystemTime};
+use std::{
+    fs::OpenOptions,
+    io::Read,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 const LOCATION_LIMIT: u64 = 4096;
 
 #[derive(Deserialize)]
-struct Coordinates {
-    latitude: f64,
-    longitude: f64,
-}
-
 pub(crate) struct Location {
     latitude: f64,
     longitude: f64,
@@ -18,17 +18,19 @@ impl Location {
     pub(crate) fn load(path: &Path) -> Option<Self> {
         let mut options = OpenOptions::new();
         options.read(true);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            // Linux O_NOFOLLOW and O_NONBLOCK prevent links and FIFO startup hangs.
-            options.custom_flags(0x20000 | 0x800);
-        }
-        #[cfg(target_os = "macos")]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            // Darwin O_NOFOLLOW and O_NONBLOCK; keep Linux-only values off macOS.
-            options.custom_flags(0x100 | 0x4);
+            // O_NOFOLLOW and O_NONBLOCK prevent links and FIFO startup hangs.
+            #[cfg(target_os = "macos")]
+            let (nofollow, nonblock) = (0x100, 0x4);
+            #[cfg(target_os = "linux")]
+            let (nofollow, nonblock) = if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
+                (0x8000, 0x800)
+            } else {
+                (0x20000, 0x800)
+            };
+            options.custom_flags(nofollow | nonblock);
         }
         let file = options.open(path).ok()?;
         if !file.metadata().ok()?.is_file() {
@@ -39,15 +41,10 @@ impl Location {
         if bytes.len() as u64 > LOCATION_LIMIT || bytes.trim_ascii_start().first() != Some(&b'{') {
             return None;
         }
-        let coordinates: Coordinates = serde_json::from_slice(&bytes).ok()?;
-        (coordinates.latitude.is_finite()
-            && (-90. ..=90.).contains(&coordinates.latitude)
-            && coordinates.longitude.is_finite()
-            && (-180. ..=180.).contains(&coordinates.longitude))
-        .then_some(Self {
-            latitude: coordinates.latitude,
-            longitude: coordinates.longitude,
-        })
+        let location: Self = serde_json::from_slice(&bytes).ok()?;
+        ((-90. ..=90.).contains(&location.latitude)
+            && (-180. ..=180.).contains(&location.longitude))
+        .then_some(location)
     }
 
     pub(crate) fn at(&self, now: SystemTime) -> Option<f64> {
@@ -59,12 +56,9 @@ impl Location {
     }
 }
 
-pub(crate) fn config_location() -> Option<Location> {
-    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
+pub(crate) fn config_location(xdg: Option<PathBuf>, home: Option<PathBuf>) -> Option<Location> {
     let base = xdg.filter(|path| path.is_absolute()).or_else(|| {
-        std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|path| path.is_absolute())
+        home.filter(|path| path.is_absolute())
             .map(|home| home.join(".config"))
     })?;
     Location::load(&base.join("wallpaper/location.json"))
@@ -92,6 +86,20 @@ fn elevation(unix: f64, lat: f64, lon: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn config_location_uses_absolute_xdg_or_home_config() {
+        let f = crate::signals::tests::Fixture::new("config-location");
+        f.put("wallpaper/location.json", r#"{"latitude":1,"longitude":2}"#);
+        f.put(
+            ".config/wallpaper/location.json",
+            r#"{"latitude":3,"longitude":4}"#,
+        );
+        let load = |xdg| config_location(xdg, Some(f.0.clone())).unwrap().latitude;
+        assert_eq!(load(Some(f.0.clone())), 1.);
+        assert_eq!(load(Some("relative".into())), 3.);
+        assert_eq!(load(None), 3.);
+    }
 
     #[test]
     fn location_load_requires_valid_coordinate_object() {
@@ -187,10 +195,13 @@ mod tests {
         let e = elevation(1_066_419_030., 39.742476, -105.1786);
         assert!((e - 39.87).abs() < 0.1);
         // 80° north: summer midnight and winter noon.
+        // Regression value for this solar approximation, before percent clamps it.
+        assert!((elevation(1_718_928_000., 80., 0.) - 13.436016).abs() < 0.00001);
         assert_eq!(percent(elevation(1_718_928_000., 80., 0.)), 100.);
         assert_eq!(percent(elevation(1_734_782_400., 80., 0.)), 0.);
         // Equinox at 06:00 UTC. Swapping longitude sign reverses these.
         let t = 1_710_914_400.;
+        assert!((elevation(t, 0., 0.) + 1.847305).abs() < 0.00001);
         assert_eq!(percent(elevation(t, 0., 90.)), 100.);
         assert_eq!(percent(elevation(t, 0., -90.)), 0.);
         assert!((34.0..35.2).contains(&percent(elevation(t, 0., 0.))));
