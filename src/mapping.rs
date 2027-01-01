@@ -126,10 +126,32 @@ impl Mapping {
 impl Cable {
     fn checked_bounds(&self) -> Result<[f64; 2], String> {
         let bounds = match self.source {
-            Source::Upload | Source::Download | Source::Temperature => {
-                self.bounds.ok_or("missing input bounds")?
-            }
-            _ => {
+            Source::Upload
+            | Source::Download
+            | Source::Temperature
+            | Source::Fan
+            | Source::Forks
+            | Source::Power
+            | Source::Uptime
+            | Source::Displays
+            | Source::Typing => self.bounds.ok_or("missing input bounds")?,
+            Source::Battery
+            | Source::Cpu
+            | Source::Ram
+            | Source::Gpu
+            | Source::Daylight
+            | Source::SunArc
+            | Source::Moon
+            | Source::Season
+            | Source::Pressure
+            | Source::DiskIo
+            | Source::Swap
+            | Source::CpuPeak
+            | Source::BatteryHealth
+            | Source::Wifi
+            | Source::Brightness
+            | Source::Sound
+            | Source::Mic => {
                 if self.bounds.is_some_and(|b| b != [0., 100.]) {
                     return Err("percent bounds must be 0–100".into());
                 }
@@ -246,6 +268,70 @@ mod tests {
             out: [1., f64::INFINITY],
         };
         assert!(cable.validate().is_err());
+    }
+
+    #[test]
+    fn every_source_reads_its_own_field_and_only_raw_units_need_bounds() {
+        // One distinct value per field, so a source wired to its neighbour shows.
+        let s = Samples {
+            sun_arc: Some(1.),
+            moon: Some(2.),
+            season: Some(3.),
+            pressure: Some(4.),
+            fan: Some(5.),
+            disk_io: Some(6.),
+            swap: Some(7.),
+            forks: Some(8.),
+            cpu_peak: Some(9.),
+            power: Some(10.),
+            uptime: Some(11.),
+            battery_health: Some(12.),
+            wifi: Some(13.),
+            brightness: Some(14.),
+            displays: Some(15.),
+            sound: Some(16.),
+            mic: Some(17.),
+            typing: Some(18.),
+            upload: Some(19.),
+            download: Some(20.),
+            temperature: Some(21.),
+            ..Samples::default()
+        };
+        for (source, value, bounded) in [
+            ("sun_arc", 1., false),
+            ("moon", 2., false),
+            ("season", 3., false),
+            ("pressure", 4., false),
+            ("fan", 5., true),
+            ("disk_io", 6., false),
+            ("swap", 7., false),
+            ("forks", 8., true),
+            ("cpu_peak", 9., false),
+            ("power", 10., true),
+            ("uptime", 11., true),
+            ("battery_health", 12., false),
+            ("wifi", 13., false),
+            ("brightness", 14., false),
+            ("displays", 15., true),
+            ("sound", 16., false),
+            ("mic", 17., false),
+            ("typing", 18., true),
+            ("upload", 19., true),
+            ("download", 20., true),
+            ("temperature", 21., true),
+        ] {
+            let mut cable: Cable = serde_json::from_value(serde_json::json!({
+                "source": source, "map": {"kind": "range", "out": [0, 100]}
+            }))
+            .unwrap();
+            assert_eq!(cable.validate().is_err(), bounded, "{source}");
+            cable.bounds = Some([0., 50.]);
+            assert_eq!(cable.validate().is_ok(), bounded, "{source}");
+            cable.bounds = Some([0., 100.]);
+            let want = Output::Number(serde_json::Number::from_f64(value).unwrap());
+            assert_eq!(cable.resolve(&s).unwrap(), Some(want), "{source}");
+            assert_eq!(cable.resolve(&Samples::default()).unwrap(), None);
+        }
     }
 
     #[test]

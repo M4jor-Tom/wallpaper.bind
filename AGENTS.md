@@ -10,17 +10,32 @@ It knows nothing about SVG, CSS or whoever consumes its output.
 ## Architecture
 
 - `Sampler::sample()` (`src/signals.rs`) reads `/proc` and `/sys` into a
-  `Samples` whose every field is an `Option`: `None` means "no reading", never
-  zero. CPU and network values are intervals between two calls, so keep one
-  `Sampler` per polling loop; its first sample has neither.
-- `src/daylight.rs` turns `$XDG_CONFIG_HOME/wallpaper/location.json`
-  (`latitude`, `longitude`) into a 0–100 daylight reading from the sun's
-  elevation. The file is read once, when the sampler is built, capped at 4 KiB.
+  `Samples` whose every reading is an `Option`: `None` means "no reading", never
+  zero. What `Counters::since` fills is an interval between two calls, so keep
+  one `Sampler` per polling loop; its first sample has none of it.
+- A `Sampler` reads every source unless `only(sources, events)` restricts it: an
+  unlisted source has no reading and its files stay closed, an unlisted event is
+  never reported. Restrict it to what the cables use. Three reads can take
+  milliseconds: `fan` where the driver asks the firmware, `wifi` because
+  `/proc/net/wireless` waits for the driver, and the charger, which `battery` and
+  both events need. `battery_state` is filled when one of these is listed.
+- `Samples::events` holds instants, not readings: the `Event`s since the
+  previous sample. `Plug` and `Unplug` compare the battery state with the last
+  known one, so a missing reading or battery neither fires nor is remembered,
+  and the first known state is silent. No event is ever in two consecutive
+  samples.
+- `src/daylight.rs` holds the sky, on every platform. `daylight` (elevation),
+  `sun_arc` (sunrise to sunset) and `season` (from the winter solstice) share one
+  solar model and need `$XDG_CONFIG_HOME/wallpaper/location.json` (`latitude`,
+  `longitude`), read once, when the sampler is built, capped at 4 KiB. `moon`
+  needs the clock only.
 - A `Cable` (`src/mapping.rs`) binds one `Source` to a `Mapping` of kind
   `range`, `color_ramp` or `threshold`. `Cable::resolve(&Samples)` validates on
-  every call and returns `Ok(None)` for a missing reading. Percent sources are
-  fixed to 0–100; upload, download and temperature need explicit `bounds`;
-  `overrides` apply to the battery source only.
+  every call and returns `Ok(None)` for a missing reading. `overrides` apply to
+  the battery source only.
+- A source in raw units needs explicit `bounds`, every other one is a percentage
+  fixed to 0–100. `Cable::checked_bounds` classifies them, and the field docs of
+  `Samples` give the units.
 - Tests run the sampler on a fake root (`Sampler::rooted`), never on `/proc`.
 
 ## Constraints
